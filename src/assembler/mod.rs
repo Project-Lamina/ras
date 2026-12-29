@@ -6,6 +6,12 @@ pub mod core;
 pub mod x86_64;
 
 #[cfg(feature = "encoder")]
+mod x86_64_direct;
+
+#[cfg(feature = "encoder")]
+mod x86_64_homes;
+
+#[cfg(feature = "encoder")]
 pub mod aarch64;
 
 #[cfg(feature = "encoder")]

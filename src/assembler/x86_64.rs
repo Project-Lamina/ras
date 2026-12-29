@@ -3,6 +3,8 @@
 //! This module handles compilation of MIR to x86_64 binary machine code.
 
 use crate::assembler::is_wide_integer_helper;
+use crate::assembler::x86_64_direct::{Ahead, Direct, asks_for_live};
+use crate::assembler::x86_64_homes::Homes;
 use crate::{assembler::core::RasAssembler, error::RasError};
 use lamina_mir::{MirType, ScalarType};
 use lamina_platform::{PointerWidth, TargetArchitecture, TargetOperatingSystem};
@@ -134,7 +136,19 @@ pub fn compile_mir_x86_64_function(
         // leaves it to the callee to put back. One slot below the locals holds the
         // caller's copy for as long as the function runs.
         let saved_rbx = X86Frame::calculate_stack_offset(stack_slots.len());
-        let mut frame_bytes = (stack_slots.len() + 1) * 8;
+        let homes = choose_homes(func, assembler.target_os);
+        let saved: Vec<(u8, i32)> = homes
+            .to_restore()
+            .into_iter()
+            .enumerate()
+            .map(|(index, reg)| {
+                (
+                    reg,
+                    X86Frame::calculate_stack_offset(stack_slots.len() + 1 + index),
+                )
+            })
+            .collect();
+        let mut frame_bytes = (stack_slots.len() + 1 + saved.len()) * 8;
         for inst in func.blocks.iter().flat_map(|b| &b.instructions) {
             let lamina_mir::Instruction::StackAddr { slot, .. } = &inst.instr else {
                 continue;
@@ -181,6 +195,9 @@ pub fn compile_mir_x86_64_function(
         let prologue = encode_prologue_x86_64(aligned_stack_size as u32)?;
         code.extend_from_slice(&prologue);
         code.extend_from_slice(&encode_mov_reg_mem_x86_64("rbx", saved_rbx)?);
+        for (reg, at) in &saved {
+            code.extend_from_slice(&encode_mov_membase_reg_x86_64(*reg, 5, *at)?);
+        }
 
         let has_ret = func
             .blocks
@@ -225,10 +242,40 @@ pub fn compile_mir_x86_64_function(
         }
 
         let mut labels: HashMap<String, usize> = HashMap::new();
-        let mut fixups: Vec<(usize, String)> = Vec::new();
-        for block in &func.blocks {
-            labels.insert(block.label.clone(), code.len());
-            for inst in &block.instructions {
+        let mut direct = Direct {
+            homes: &homes,
+            slots: &stack_slots,
+            returns: func.sig.ret_ty.as_ref(),
+            code,
+            fixups: Vec::new(),
+        };
+        direct.begin(func.sig.params.iter().filter_map(|param| match &param.reg {
+            Register::Virtual(vreg) => Some(*vreg),
+            Register::Physical(_) => None,
+        }));
+        for (index, block) in func.blocks.iter().enumerate() {
+            labels.insert(block.label.clone(), direct.code.len());
+            let after = homes.live_after(func, index, asks_for_live);
+            let next_block = func.blocks.get(index + 1).map(|block| block.label.as_str());
+            let mut at = 0;
+            while let Some(inst) = block.instructions.get(at) {
+                let left = block.instructions.len() - at - 1;
+                let with_branch = matches!(
+                    inst.instr,
+                    lamina_mir::Instruction::IntCmp { .. }
+                        | lamina_mir::Instruction::FloatCmp { .. }
+                );
+                let ahead = Ahead {
+                    following: block.instructions.get(at + 1).map(|inst| &inst.instr),
+                    after_following: after.get(at + 1).and_then(Option::as_ref),
+                    next_block: next_block.filter(|_| left == usize::from(with_branch)),
+                    at_the_end: left == 0 && next_block.is_none(),
+                };
+                if let Some(done) = direct.encode(&inst.instr, &ahead) {
+                    at += done;
+                    continue;
+                }
+                let back = direct.before_general(&inst.instr, after[at].as_ref());
                 let mut local_fixups = Vec::new();
                 let inst_bytes = encode_mir_instruction_x86_64(
                     inst,
@@ -237,19 +284,26 @@ pub fn compile_mir_x86_64_function(
                     &call_env,
                     &mut local_fixups,
                 )?;
-                let base = code.len();
-                fixups.extend(
+                let base = direct.code.len();
+                direct.fixups.extend(
                     local_fixups
                         .into_iter()
                         .map(|(at, label)| (base + at, label)),
                 );
-                code.extend_from_slice(&inst_bytes);
+                direct.code.extend_from_slice(&inst_bytes);
+                direct.after_general(&back);
+                at += 1;
             }
         }
+        let fixups = direct.fixups;
+        code = direct.code;
 
         if has_ret {
             labels.insert(EXIT_LABEL.to_string(), code.len());
             code.extend_from_slice(&encode_mov_mem_reg_x86_64(saved_rbx, "rbx")?);
+            for (reg, at) in &saved {
+                code.extend_from_slice(&encode_mov_reg_membase_x86_64(*reg, 5, *at)?);
+            }
             let epilogue = encode_epilogue_x86_64()?;
             code.extend_from_slice(&epilogue);
             code.push(0xC3);
@@ -296,6 +350,19 @@ pub fn compile_mir_x86_64_function(
 
     assembler.jit_image = Some(image);
     Ok((code, function_offsets))
+}
+
+fn choose_homes(func: &lamina_mir::Function, os: TargetOperatingSystem) -> Homes {
+    #[cfg(test)]
+    if ALL_IN_SLOTS.get() {
+        return Homes::default();
+    }
+    Homes::choose(func, matches!(os, TargetOperatingSystem::Windows))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ALL_IN_SLOTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const PAGE_SIZE: usize = 4096;
@@ -397,7 +464,7 @@ fn lay_out_globals(
 }
 
 /// Label of the shared epilogue that every `ret` jumps to.
-const EXIT_LABEL: &str = "\u{0}exit";
+pub(super) const EXIT_LABEL: &str = "\u{0}exit";
 
 /// Prefix of the fixup labels that name a function to call. Such fixups resolve
 /// against the start of every function in the module, not the current one.
@@ -3211,7 +3278,10 @@ mod x86_64_jit_inst_tests {
     #[test]
     fn jit_x86_i64_sdiv_emits_rex_cdq_and_rex_idiv() {
         let code = compile_single_i64_binop(IntBinOp::SDiv);
-        assert!(subslice_present(&code, &[0x48, 0x99, 0x48, 0xF7, 0xF9]));
+        // cqo, then a 64-bit idiv of any register.
+        assert!(code.windows(5).any(|at| {
+            at[..2] == [0x48, 0x99] && at[2] & 0xFE == 0x48 && at[3] == 0xF7 && at[4] & 0xF8 == 0xF8
+        }));
     }
 
     #[test]
