@@ -3,7 +3,7 @@
 //! What has no form here goes through the encoder that works on stack slots, with the values
 //! it reads put in their slots before and its result taken back after.
 
-use std::collections::HashMap;
+use super::fast::FastMap;
 
 use lamina_mir::{
     AddressMode, FloatBinOp, FloatCmpOp, FloatUnOp, Immediate, Instruction, IntBinOp, IntCmpOp,
@@ -47,7 +47,7 @@ pub(super) struct Ahead<'a> {
 
 pub(super) struct Direct<'a> {
     pub homes: &'a Homes,
-    pub slots: &'a HashMap<VirtualReg, i32>,
+    pub slots: &'a FastMap<VirtualReg, i32>,
     pub returns: Option<&'a MirType>,
     pub code: Vec<u8>,
     pub fixups: Vec<(usize, String)>,

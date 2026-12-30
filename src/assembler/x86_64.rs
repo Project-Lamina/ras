@@ -8,6 +8,7 @@ use crate::assembler::x86_64_homes::Homes;
 use crate::{assembler::core::RasAssembler, error::RasError};
 use lamina_mir::{MirType, ScalarType};
 use lamina_platform::{PointerWidth, TargetArchitecture, TargetOperatingSystem};
+use super::fast::{FastMap, FastSet};
 use std::collections::{HashMap, HashSet};
 
 const X86_64_POINTER: PointerWidth = TargetArchitecture::X86_64.pointer_width();
@@ -97,12 +98,12 @@ pub fn compile_mir_x86_64_function(
 
         function_offsets.insert(func_name.clone(), code.len());
 
-        let mut stack_slots: std::collections::HashMap<lamina_mir::VirtualReg, i32> =
-            std::collections::HashMap::new();
-        let mut def_regs: std::collections::HashSet<lamina_mir::VirtualReg> =
-            std::collections::HashSet::new();
-        let mut used_regs: std::collections::HashSet<lamina_mir::VirtualReg> =
-            std::collections::HashSet::new();
+        let mut stack_slots: FastMap<lamina_mir::VirtualReg, i32> =
+            FastMap::default();
+        let mut def_regs: FastSet<lamina_mir::VirtualReg> =
+            FastSet::default();
+        let mut used_regs: FastSet<lamina_mir::VirtualReg> =
+            FastSet::default();
 
         for block in &func.blocks {
             for inst in &block.instructions {
@@ -241,7 +242,7 @@ pub fn compile_mir_x86_64_function(
             }
         }
 
-        let mut labels: HashMap<String, usize> = HashMap::new();
+        let mut labels: FastMap<String, usize> = FastMap::default();
         let mut direct = Direct {
             homes: &homes,
             slots: &stack_slots,
@@ -1275,7 +1276,7 @@ fn mov_imm64_reg_x86_64(reg: u8, imm: i64) -> Vec<u8> {
 
 #[cfg(feature = "encoder")]
 fn materialize_int_binop_operand_x86_64(
-    slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+    slots: &FastMap<lamina_mir::VirtualReg, i32>,
     ty: &lamina_mir::MirType,
     operand: &lamina_mir::Operand,
     dst_reg_enc: u8,
@@ -1400,7 +1401,7 @@ fn emit_int_binop_i32_alu_x86_64(op: lamina_mir::IntBinOp) -> Vec<u8> {
 /// Place the return value in `rax` per the x86-64 SysV ABI (narrow integers sign- or zero-extended).
 #[cfg(feature = "encoder")]
 fn materialize_return_value_x86_64(
-    slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+    slots: &FastMap<lamina_mir::VirtualReg, i32>,
     op: &lamina_mir::Operand,
     ret_ty: &lamina_mir::MirType,
 ) -> Result<Vec<u8>, RasError> {
@@ -1467,7 +1468,7 @@ fn materialize_return_value_x86_64(
 }
 
 fn store_int_binop_result_x86_64(
-    slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+    slots: &FastMap<lamina_mir::VirtualReg, i32>,
     v: &lamina_mir::VirtualReg,
     ty: &lamina_mir::MirType,
 ) -> Result<Vec<u8>, RasError> {
@@ -1603,7 +1604,7 @@ fn rex_w_r_b(w: bool, reg: u8, rm: u8) -> u8 {
 #[cfg(feature = "encoder")]
 fn encode_mir_instruction_x86_64(
     inst: &lamina_mir::Instruction,
-    stack_slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+    stack_slots: &FastMap<lamina_mir::VirtualReg, i32>,
     func_sig: &lamina_mir::Signature,
     calls: &CallEnv,
     fixups: &mut Vec<(usize, String)>,
@@ -1613,7 +1614,7 @@ fn encode_mir_instruction_x86_64(
     };
 
     fn vreg_slot(
-        slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+        slots: &FastMap<lamina_mir::VirtualReg, i32>,
         reg: &lamina_mir::VirtualReg,
     ) -> Result<i32, RasError> {
         slots.get(reg).copied().ok_or_else(|| {
@@ -1626,7 +1627,7 @@ fn encode_mir_instruction_x86_64(
     }
 
     fn load_vreg_to_reg(
-        slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+        slots: &FastMap<lamina_mir::VirtualReg, i32>,
         v: &lamina_mir::VirtualReg,
         dst: &str,
     ) -> Result<Vec<u8>, RasError> {
@@ -1635,7 +1636,7 @@ fn encode_mir_instruction_x86_64(
     }
 
     fn store_reg_to_vreg(
-        slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+        slots: &FastMap<lamina_mir::VirtualReg, i32>,
         v: &lamina_mir::VirtualReg,
         src: &str,
     ) -> Result<Vec<u8>, RasError> {
@@ -1644,7 +1645,7 @@ fn encode_mir_instruction_x86_64(
     }
 
     fn materialize_reg_pointer(
-        slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+        slots: &FastMap<lamina_mir::VirtualReg, i32>,
         base: &Register,
         tmp: &str,
     ) -> Result<Vec<u8>, RasError> {
@@ -1664,7 +1665,7 @@ fn encode_mir_instruction_x86_64(
     }
 
     fn materialize_operand_to_reg(
-        slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+        slots: &FastMap<lamina_mir::VirtualReg, i32>,
         op: &Operand,
         dst_reg: &str,
     ) -> Result<Vec<u8>, RasError> {
@@ -1701,7 +1702,7 @@ fn encode_mir_instruction_x86_64(
         code: &mut Vec<u8>,
         args: &[Operand],
         floats: &[bool],
-        stack_slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+        stack_slots: &FastMap<lamina_mir::VirtualReg, i32>,
         calls: &CallEnv,
     ) -> Result<u32, RasError> {
         let sources = assign_arg_sources(
@@ -1735,7 +1736,7 @@ fn encode_mir_instruction_x86_64(
 
     /// Puts the address in rdx (index in rsi) and returns the displacement from rdx.
     fn materialize_atomic_address(
-        slots: &std::collections::HashMap<lamina_mir::VirtualReg, i32>,
+        slots: &FastMap<lamina_mir::VirtualReg, i32>,
         addr: &AddressMode,
     ) -> Result<(Vec<u8>, i32), RasError> {
         match addr {

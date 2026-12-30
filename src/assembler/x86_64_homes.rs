@@ -3,7 +3,7 @@
 //! The encoder's scratch registers (rax, rcx, rdx, rbx, xmm0, xmm1) are never given out. The
 //! rest go to the most used values first, no two of which are live at the same time.
 
-use std::collections::HashMap;
+use super::fast::FastMap;
 
 use lamina_mir::{Function, Instruction, Register, RegisterClass, VirtualReg};
 
@@ -90,13 +90,13 @@ struct Facts {
 
 #[derive(Default)]
 pub(super) struct Homes {
-    homes: HashMap<VirtualReg, Home>,
+    homes: FastMap<VirtualReg, Home>,
     values: Vec<VirtualReg>,
-    numbers: HashMap<VirtualReg, usize>,
+    numbers: FastMap<VirtualReg, usize>,
     given: Vec<Option<Home>>,
     facts: Facts,
     live_in: Vec<Bits>,
-    blocks: HashMap<String, usize>,
+    blocks: FastMap<String, usize>,
 }
 
 fn is_call(inst: &Instruction) -> bool {
@@ -144,7 +144,7 @@ impl Homes {
         }
 
         let weights = found.block_weights(func);
-        let mut uses: HashMap<VirtualReg, u64> = HashMap::new();
+        let mut uses: FastMap<VirtualReg, u64> = FastMap::default();
         for (block, weight) in func.blocks.iter().zip(&weights) {
             for inst in &block.instructions {
                 for reg in inst.use_regs().into_iter().chain(inst.def_reg()) {

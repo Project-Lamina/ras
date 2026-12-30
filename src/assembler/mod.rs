@@ -3,6 +3,9 @@
 pub mod core;
 
 #[cfg(feature = "encoder")]
+mod fast;
+
+#[cfg(feature = "encoder")]
 pub mod x86_64;
 
 #[cfg(feature = "encoder")]
